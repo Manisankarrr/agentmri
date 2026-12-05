@@ -1,0 +1,18 @@
+[project]
+name = "agentmri"
+version = "0.1.0"
+description = "Interpretability for LLM agents: activations aligned to each step, probes, and replay with steering"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = []
+
+[build-system]
+requires = ["uv_build>=0.12.11,<0.13.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "jinja2>=3.1.6",
+    "pytest>=9.2.0",
+    "transformers>=5.26.0",
+]
