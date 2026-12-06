@@ -1,0 +1,75 @@
+import json
+import sys
+from pathlib import Path
+
+import pytest
+
+from agentmri import Trace
+from agentmri.tasks import TASK_SETS, label_run
+from test_capture import tiny_gemma, tok  # noqa: F401  (tok is a fixture)
+
+sys.path.insert(0, str(Path(__file__).parents[1] / "scripts"))
+from collect import collect, summary  # noqa: E402
+
+TASK = {"task_id": "convert-12-km-miles", "family": "convert", "question": "Convert 12 km to miles.",
+        "tool": "convert_units", "arguments": {"value": 12, "from_unit": "km", "to_unit": "miles"}}
+
+
+def run_with(*calls, malformed=0):
+    msgs = [{"role": "tool", "content": "error: malformed tool_code block: x"}] * malformed
+    return Trace(messages=msgs, calls=[{"step": 0, "name": n, "arguments": a, "result": ""} for n, a in calls])
+
+
+@pytest.mark.parametrize("trace, label", [
+    (run_with(("convert_units", {"value": 12.0, "from_unit": " KM", "to_unit": "miles"})), "correct"),
+    (run_with(("get_weather", {"city": "Chennai"}), ("convert_units", TASK["arguments"])), "wrong_tool"),
+    (run_with(("convert_units", {"value": 12, "from_unit": "kilometers", "to_unit": "miles"})), "wrong_argument"),
+    (run_with(("convert_units", {"value": "12", "from_unit": "km", "to_unit": "miles"})), "wrong_argument"),
+    (run_with(("convert_units", {"value": 12, "from_unit": "km"})), "wrong_argument"),
+    (run_with(malformed=1), "no_call"),
+])
+def test_labels(trace, label):
+    out = label_run(trace, TASK)
+    assert out["label"] == label and out["expected"]["name"] == "convert_units"
+
+
+def test_task_set_has_unique_ids_and_covers_families():
+    tasks = TASK_SETS["basic"]
+    assert len(tasks) >= 100 and len({t["task_id"] for t in tasks}) == len(tasks)
+    assert {t["family"] for t in tasks[:3]} == {"weather", "convert", "capital"}
+
+
+def test_resume_skips_finished_runs(tok, tmp_path):  # noqa: F811
+    model, tasks = tiny_gemma(), TASK_SETS["basic"][:2]
+    assert collect(model, tok, tasks, tmp_path, max_new_tokens=4) == 2
+    assert sorted(p.name for p in (tmp_path / "weather-chennai-0").iterdir()) == [
+        "activations.safetensors", "label.json", "meta.json", "trace.jsonl"]
+    assert collect(model, tok, tasks, tmp_path, max_new_tokens=4) == 0  # all done: nothing re-run
+    (tmp_path / "weather-chennai-0" / "label.json").unlink()  # as if killed before the run finished
+    assert collect(model, tok, tasks, tmp_path, max_new_tokens=4) == 1
+    assert summary(tmp_path)["runs"] == 2
+
+
+def test_any_capture_error_is_logged_and_skipped_on_rerun(tok, tmp_path, monkeypatch):  # noqa: F811
+    import collect as collect_module
+
+    def misaligned(*a, **k):
+        raise ValueError("step 0's prompt is not a prefix of the final rendered run")
+
+    monkeypatch.setattr(collect_module, "capture", misaligned)
+    model, tasks = tiny_gemma(), TASK_SETS["basic"][:2]
+    assert collect(model, tok, tasks, tmp_path, max_new_tokens=1) == 2  # the batch finishes
+    label = json.loads((tmp_path / "weather-chennai-0" / "label.json").read_text())
+    assert label["capture_error"] == "ValueError: step 0's prompt is not a prefix of the final rendered run"
+    assert len((tmp_path / "index.jsonl").read_text().splitlines()) == 2
+    assert collect(model, tok, tasks, tmp_path, max_new_tokens=1) == 0  # rerun skips, doesn't crash
+
+
+def test_capture_failure_is_logged_and_batch_continues(tok, tmp_path):  # noqa: F811
+    model = tiny_gemma()
+    model.model.layers[2].register_forward_hook(lambda m, a, out: out.fill_(float("inf")))
+    assert collect(model, tok, TASK_SETS["basic"][:2], tmp_path, max_new_tokens=1) == 2
+    index = [json.loads(line) for line in (tmp_path / "index.jsonl").read_text().splitlines()]
+    assert len(index) == 2 and all("layer 2" in r["capture_error"] for r in index)
+    assert not list(tmp_path.glob("*/activations.safetensors"))
+    assert summary(tmp_path)["capture_failures"] == 2

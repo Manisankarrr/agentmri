@@ -3,12 +3,19 @@
 Interpretability for LLM agents, from capture to steering: record an agent run with activations
 aligned to each step, probe any step, replay from any turn with steering, and compare the branches.
 
-Status: early. Done so far: `span_map` (every token of a run → its message), a Gemma 3 tool-calling
-chat template, and an agent loop that records a replayable trace.
+Status: early. Done so far:
+- `span_map`: maps every token of a run to its message.
+- A Gemma 3 tool-calling chat template.
+- An agent loop that records a replayable trace.
+- NNsight activation capture.
+- Resumable batch collection with automatic labels.
+- `branch()`: replay with steering, plus a diff of the two runs.
+
+Probes and the viewer are next. Research and plan: [docs/research.md](docs/research.md).
 
 ```python
 from transformers import AutoModelForCausalLM, AutoTokenizer
-from agentmri import RecordedTools, Trace, capture, check_alignment, hf_generator, run_agent
+from agentmri import RecordedTools, Trace, branch, capture, check_alignment, hf_generator, run_agent
 
 tok = AutoTokenizer.from_pretrained("unsloth/gemma-3-1b-it")
 model = AutoModelForCausalLM.from_pretrained("unsloth/gemma-3-1b-it")
@@ -17,20 +24,64 @@ schemas = [{"type": "function", "function": {"name": "get_weather", "parameters"
 trace = run_agent(hf_generator(model, tok), tools, [{"role": "user", "content": "Weather in Chennai?"}], schemas)
 trace.save("runs/0")                        # trace.jsonl + meta.json
 check_alignment(Trace.load("runs/0"), tok)  # each step's input is a prefix of one forward pass
-replay = run_agent(hf_generator(model, tok), RecordedTools(trace), trace.messages[:1], schemas)
 capture(trace, model, tok, "runs/0")        # + activations.safetensors (one forward pass, native dtype)
+same, diff = branch(trace, model, tok, at_step=0)  # steer=None: must equal the original
 ```
 
-Greedy runs repeat exactly on the same device and dtype. They are not guaranteed to match across
-devices (CPU vs CUDA vs MPS) or dtypes, because kernels round differently, so compare branches recorded
-on the same setup. Load the model in the dtype you want before calling `hf_generator`: float16 on a
-T4 (no bf16). `capture` raises on inf/NaN, which is how Gemma 3 float16 overflow shows up.
-
-Check how often a model follows the tool-call format (Kaggle/Colab T4):
-`python scripts/format_rate.py unsloth/gemma-3-1b-it --n 20`
-
-Research and plan: [docs/research.md](docs/research.md).
-
+## Setup
 ```bash
-uv run pytest
+uv sync                                  # Python 3.11
+uv run pytest                            # fast tests; no weights downloaded (tokenizer only)
+AGENTMRI_SLOW=1 uv run pytest -s -k "slow or smoke"   # runs Gemma 3 270M on CPU/MPS
 ```
+
+## Reproducibility
+Greedy runs repeat exactly on the same device and dtype. This has been verified on CPU and MPS, not
+yet on CUDA. Runs aren't guaranteed to match across devices (CPU, CUDA, MPS) or dtypes, so compare
+branches recorded on the same setup. Load the model in the dtype you want before calling
+`hf_generator` (float16 on a T4, which has no bf16). `capture` raises on inf/NaN, which is how
+Gemma 3 float16 overflow would show up.
+
+## Run directory
+Each run lives in one directory:
+- `trace.jsonl` holds one message per line in OpenAI format. Assistant messages keep the model's
+  exact text in `raw`.
+- `meta.json` holds the tool schemas, the calls with their results, model id, template hash,
+  sampling settings, seed, dtype, stop reason, and each step's prompt and generated token ids.
+- `activations.safetensors` holds the residual stream after each decoder layer (before the final
+  norm), in the model's native dtype:
+  - `decision` `[steps, layers, d]`: at each step's decision token;
+  - `span_mean` `[spans, layers, d]`: the mean over each message's tokens;
+  - `full_L{l}` `[tokens, d]`: every token, for a few late layers.
+
+  Load it with `load_activations(run_dir)`, which returns the tensors and the metadata.
+
+A chat template change makes older traces fail `check_alignment`. This is by design: their token
+positions would no longer match.
+
+## Batch collection: `scripts/collect.py`
+- **Run dirs:** each run gets `out/{task_id}-{i}/`, which holds the three files above plus
+  `label.json`.
+- **Labels:** the label is `correct`, `wrong_tool`, `wrong_argument` or `no_call`. It judges the
+  run's first well-formed call against the task's expected tool and arguments.
+- **Capture errors:** `capture_error` is null, or the exception that stopped capture (fp16
+  overflow, misalignment, out of memory). If it's set, that run has no shard.
+- **Source of truth:** `label.json` is the record. `out/index.jsonl` is an append-only log, and it
+  can miss a run that was killed between the two writes.
+- **Resume:** rerunning skips every run that has a `label.json`, including runs whose capture
+  failed. Switch `--dtype` only into a new out dir.
+
+## Branching
+`branch(trace, model, tok, at_step, steer=(layer, vector, alpha))` re-generates from the 0-based
+generated step `at_step`. Recorded tool results are served until the calls diverge.
+- **Steering:** `alpha * vector` is added, unnormalised, to that decoder layer's output from step
+  `at_step`'s decision token on.
+- **Same setup:** use the device and dtype the run was recorded with; `branch` refuses a different
+  dtype.
+- **Fairness check:** with `steer=None`, a greedy branch reproduces the original exactly (verified
+  on CPU and MPS, not yet on CUDA).
+
+Kaggle T4 session (format check, batch collection, steering): see [docs/kaggle.md](docs/kaggle.md).
+
+## License
+MIT; see [LICENSE](LICENSE).

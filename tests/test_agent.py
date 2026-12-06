@@ -30,6 +30,7 @@ def test_parse_one_and_two_calls_with_literal_values():
     ("get_weather(city=CITY)", "not a literal"),
     ('get_weather(city=__import__("os").system("x"))', "not a literal"),
     ("get_weather(at=(1, 2))", "not JSON"),
+    ("get_weather(temp=1e999)", "not JSON"),  # inf would make trace files invalid JSON
     ('get_weather(city="Chennai"', "syntax error"),
     ("os.system('x')", "exactly one call"),
     ("x = 1", "syntax error"),
@@ -37,6 +38,22 @@ def test_parse_one_and_two_calls_with_literal_values():
 def test_parse_reports_malformed_blocks(src, why):
     calls, errors = parse_tool_calls(block(src))
     assert calls == [] and len(errors) == 1 and why in errors[0]
+
+
+@pytest.mark.parametrize("src", ['print(get_weather(city="Chennai"))', 'get_weather(city="Chennai")'])
+def test_parse_print_wrapped_and_plain_calls(src):
+    assert parse_tool_calls(block(src)) == ([fn("get_weather", city="Chennai")], [])
+
+
+@pytest.mark.parametrize("src, why", [
+    ('print(get_weather("Chennai"))', "keyword arguments only"),  # still keyword-only inside print
+    ('print(get_weather(city=x))', "not a literal"),
+    ('print(a(), b())', "keyword arguments only"),  # not unwrapped: seen as a call to print itself
+    ('print("hi")', "keyword arguments only"),
+])
+def test_print_unwrap_stays_strict(src, why):
+    calls, errors = parse_tool_calls(block(src))
+    assert calls == [] and why in errors[0]
 
 
 def test_parse_text_without_blocks():
@@ -144,7 +161,8 @@ def tok():
 
 
 class FakeModel:
-    """Stands in for an HF model: .generate appends a scripted reply's tokens."""
+    """Stands in for an HF model: .generate appends replies[k] at step k (counted from the prompt's
+    model turns), so a branch that resumes mid-run gets the same reply for the same step."""
 
     def __init__(self, tok, replies):
         import torch
@@ -153,7 +171,8 @@ class FakeModel:
         self.config = type("C", (), {"_name_or_path": "fake/gemma"})()
 
     def generate(self, x, attention_mask, **kw):
-        reply = self.tok.encode(self.replies.pop(0) + "<end_of_turn>", add_special_tokens=False)
+        step = self.tok.decode(x[0]).count("<start_of_turn>model") - 1
+        reply = self.tok.encode(self.replies[step] + "<end_of_turn>", add_special_tokens=False)
         return self.torch.cat([x, self.torch.tensor([reply])], dim=1)
 
 

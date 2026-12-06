@@ -16,7 +16,7 @@ GEMMA3_TOOLS = """{{- bos_token -}}
 You can call these functions. To call one, reply with a Python call in a tool_code block, \
 for example:
 ```tool_code
-get_weather(city="Chennai")
+function_name(arg="value")
 ```
 The result comes back in a tool_output block.
 

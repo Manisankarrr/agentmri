@@ -22,6 +22,10 @@ def _parse_block(src: str) -> dict:
         node = ast.parse(src.strip(), mode="eval").body
     except SyntaxError as e:
         raise ValueError(f"syntax error: {e.msg}") from None
+    # Google's Gemma examples wrap the call in print(...): unwrap exactly one print around one call.
+    if (isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "print"
+            and len(node.args) == 1 and not node.keywords and isinstance(node.args[0], ast.Call)):
+        node = node.args[0]
     if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)):
         raise ValueError("expected exactly one call like name(key=value, ...)")
     if node.args or any(k.arg is None for k in node.keywords):
@@ -33,9 +37,10 @@ def _parse_block(src: str) -> dict:
         except (ValueError, SyntaxError, TypeError):
             raise ValueError(f"argument {k.arg!r} is not a literal") from None
         try:
-            if json.loads(json.dumps(value)) != value:  # tuples, NaN: wouldn't round-trip a trace
+            # tuples, sets, inf (1e999): wouldn't round-trip a trace as valid JSON
+            if json.loads(json.dumps(value, allow_nan=False)) != value:
                 raise TypeError
-        except TypeError:
+        except (TypeError, ValueError):
             raise ValueError(f"argument {k.arg!r} is not JSON (use str, number, bool, None, list, dict)") from None
         args[k.arg] = value
     return {"type": "function", "function": {"name": node.func.id, "arguments": args}}
@@ -82,6 +87,10 @@ class Trace:
     prompt_ids: list[list[int]] = field(default_factory=list)  # step k's exact model input
     generated_ids: list[list[int]] = field(default_factory=list)  # step k's exact output tokens
     dtype: str | None = None  # the model's dtype when the run was recorded, e.g. "float16"
+    max_steps: int | None = None
+    branched_at: int | None = None  # set by branch(): steps before this are copied from the original
+    steer: dict | None = None  # set by branch(): {layer, alpha, vector_norm, vector_hash}
+    n_start_messages: int | None = None  # messages given to run_agent; generated steps come after them
 
     def save(self, dir: str | Path) -> Path:
         """Write dir/trace.jsonl and dir/meta.json; activation shards can sit beside them later."""
@@ -110,18 +119,21 @@ def run_agent(
     messages: list[dict],
     tool_schemas: list[dict] | None,
     max_steps: int = 8,
+    start_step: int = 0,
 ) -> Trace:
     """Generate, run tool calls, feed results back; stop on a reply without calls or at max_steps.
 
     tools is a dict name -> callable, or a callable (step, name, arguments) -> str such as
     RecordedTools. If generate has .meta and .prompt_ids (see hf_generator), the trace keeps them.
+    start_step numbers the first step (branch() resumes a run mid-way); max_steps counts from 0.
     """
     messages = [dict(m) for m in messages]
     prompts = getattr(generate, "prompt_ids", None)
     outputs = getattr(generate, "generated_ids", None)
     first_prompt = len(prompts) if prompts is not None else 0
-    trace = Trace(messages, tool_schemas, **getattr(generate, "meta", {}))
-    for step in range(max_steps):
+    trace = Trace(messages, tool_schemas, **getattr(generate, "meta", {}), max_steps=max_steps,
+                  n_start_messages=len(messages))
+    for step in range(start_step, max_steps):
         text = generate(messages, tool_schemas)
         blocks = _blocks(text)
         calls = [r for _, r in blocks if isinstance(r, dict)]
@@ -161,9 +173,9 @@ class RecordedTools:
     diverged_at to its step; from then on live_tools answers, or an error if there are none.
     """
 
-    def __init__(self, trace: Trace, live_tools: Mapping[str, Callable] | None = None):
+    def __init__(self, trace: Trace, live_tools: Mapping[str, Callable] | None = None, from_step: int = 0):
         self.calls, self.live_tools = trace.calls, live_tools
-        self.position = 0
+        self.position = sum(c["step"] < from_step for c in trace.calls)  # a branch resumes at from_step
         self.diverged_at: int | None = None
 
     def __call__(self, step: int, name: str, args: dict) -> str:
@@ -219,7 +231,9 @@ def check_alignment(trace: Trace, tokenizer: Any, chat_template: str = GEMMA3_TO
     Returns the span map, so step k's decision token is position len(trace.prompt_ids[k]) - 1.
     """
     if trace.template_hash is not None and trace.template_hash != template_hash(chat_template):
-        raise ValueError("chat_template differs from the one the trace was recorded with")
+        raise ValueError(
+            f"chat_template hash {template_hash(chat_template)} != recorded {trace.template_hash}: the template "
+            "changed since this run was recorded (likely an agentmri upgrade); pass the original chat_template")
     spans = span_map(tokenizer, trace.messages, trace.tool_schemas, chat_template)
     full = _ids(tokenizer.apply_chat_template(
         trace.messages, tools=trace.tool_schemas, chat_template=chat_template, tokenize=True))

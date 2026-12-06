@@ -58,6 +58,11 @@ def test_tools_without_system_open_the_first_user_turn(tok):
     assert out.endswith("\n\nweather in Chennai<end_of_turn>\n<start_of_turn>model\n")
 
 
+def test_example_call_is_a_placeholder_not_a_real_tool(tok):
+    out = render(tok, RUN[1:2], tools=TOOLS, chat_template=GEMMA3_TOOLS)
+    assert 'function_name(arg="value")' in out and "get_weather(city" not in out
+
+
 def test_late_system_message_is_refused(tok):
     with pytest.raises(Exception, match="system message must come first"):
         render(tok, [RUN[1], RUN[0]], chat_template=GEMMA3_TOOLS)
