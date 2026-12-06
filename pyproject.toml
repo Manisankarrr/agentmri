@@ -3,6 +3,8 @@ name = "agentmri"
 version = "0.1.0"
 description = "Interpretability for LLM agents: activations aligned to each step, probes, and replay with steering"
 readme = "README.md"
+license = "MIT"
+authors = [{ name = "MANI SANKAR" }]
 requires-python = ">=3.11"
 dependencies = [
     "jinja2>=3.1.6",

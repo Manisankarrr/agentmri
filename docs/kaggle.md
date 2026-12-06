@@ -13,7 +13,7 @@ device and dtype, so a T4 recording must be branched on a T4.
 ## Cell 1: get the code and install
 ```bash
 !nvidia-smi --query-gpu=name,memory.total --format=csv
-!git clone https://github.com/<you>/agentmri.git
+!git clone https://github.com/Manisankarrr/agentmri.git
 %cd agentmri
 # Keep Kaggle's CUDA build of torch: install agentmri without deps, then only what's missing.
 !pip install -q --no-deps -e .
