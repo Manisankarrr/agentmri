@@ -32,7 +32,8 @@ Functions:
     {{- '<start_of_turn>model\n' + (m.content or '') | trim -}}
     {%- for c in m.tool_calls or [] -%}
       {%- set f = c.function if c.function is defined else c -%}
-      {{- '\n```tool_code\n' + f.name + '(' -}}
+      {#- no newline before a call that opens the reply: "model\n" + "\n" would merge into one "\n\n" token -#}
+      {{- ('\n' if (m.content or '') | trim or not loop.first else '') + '```tool_code\n' + f.name + '(' -}}
       {%- for k, v in (f.arguments or {}).items() -%}{{ k + '=' + v | tojson }}{{ ', ' if not loop.last }}{%- endfor -%}
       {{- ')\n```' -}}
     {%- endfor -%}
