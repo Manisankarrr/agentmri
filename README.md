@@ -86,5 +86,27 @@ generated step `at_step`. Recorded tool results are served until the calls diver
 
 Kaggle T4 session (format check, batch collection, steering): see [docs/kaggle.md](docs/kaggle.md).
 
+## Probes: `scripts/probe.py out/` (CLI over `agentmri.probe`)
+`probe(run_dirs, target="correct")` fits a probe for each layer on the step-0 decision activation,
+cast to float32. The probe is L2 logistic regression with C=1.0, on features standardised with
+training-fold statistics only.
+- **Targets:** `correct` (correct vs everything else) or `wrong_argument` (wrong_argument vs
+  correct only).
+- **Grouped splits:** folds split on `task_id`, or on `family` with `--groups family`. The code
+  asserts that no group is ever in both train and test. Without this, a probe can score well just
+  by recognising tasks it has seen.
+- **Baselines (same folds):**
+  - majority class;
+  - task family one-hot;
+  - prompt length;
+  - task identity with a within-task split, only when tasks repeat. This is the upper bound of
+    what memorising tasks would give, and it is not a fair comparison.
+- **Output:** `out/probe.json` holds, for each layer, the mean and std across folds of AUROC and
+  balanced accuracy, plus run and task counts, class balance, skipped runs (`capture_error`), the
+  split settings and the best layer.
+- **Margin warning:** the CLI warns if the best layer beats the best real baseline by less than
+  0.05 AUROC.
+- **Errors:** a target with only one class, or fewer groups than folds, raises a clear error.
+
 ## License
 MIT; see [LICENSE](LICENSE).

@@ -13,6 +13,8 @@ source = { editable = "." }
 dependencies = [
     { name = "jinja2" },
     { name = "nnsight" },
+    { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
+    { name = "numpy", version = "2.5.5", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
     { name = "safetensors" },
     { name = "torch" },
     { name = "transformers" },
@@ -27,6 +29,7 @@ dev = [
 requires-dist = [
     { name = "jinja2", specifier = ">=3.1.6" },
     { name = "nnsight", specifier = ">=0.8.4" },
+    { name = "numpy", specifier = ">=1.26" },
     { name = "safetensors", specifier = ">=0.8.0" },
     { name = "torch", specifier = ">=2.15.0" },
     { name = "transformers", specifier = ">=5.26.0" },

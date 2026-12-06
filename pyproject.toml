@@ -9,6 +9,7 @@ requires-python = ">=3.11"
 dependencies = [
     "jinja2>=3.1.6",
     "nnsight>=0.8.4",
+    "numpy>=1.26",
     "safetensors>=0.8.0",
     "torch>=2.15.0",
     "transformers>=5.26.0",
