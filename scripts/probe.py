@@ -30,7 +30,10 @@ def main():
     args = ap.parse_args()
 
     dirs = [p.parent for p in Path(args.root).glob("*/label.json")]
-    r = probe(dirs, args.target, args.layers, args.groups, args.n_splits, args.seed, out=args.root)
+    try:
+        r = probe(dirs, args.target, args.layers, args.groups, args.n_splits, args.seed, out=args.root)
+    except ValueError as e:  # single class, too few groups, no usable runs: say so without a traceback
+        raise SystemExit(f"cannot probe target={args.target}: {e}")
     print(f"target={r['target']} groups={r['groups']} folds={r['n_splits']}: {r['n_runs']} runs, "
           f"{r['n_tasks']} tasks, balance {r['class_balance']}, skipped (capture error) {r['skipped_capture_error']}")
     for t in r["layers"]:

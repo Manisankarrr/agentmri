@@ -108,5 +108,23 @@ training-fold statistics only.
   0.05 AUROC.
 - **Errors:** a target with only one class, or fewer groups than folds, raises a clear error.
 
+## Viewer: `scripts/view.py RUN [RUN_B --diff]` (CLI over `agentmri.view`)
+`view(run_dir)` writes `run_dir/view.html`: one self-contained page that opens offline, with no
+JavaScript and no network requests. It shows:
+- the task, its label, and the expected vs actual call;
+- the run settings (model, dtype, template hash, seed, sampling);
+- every message, with its role and span kind, and the tool calls and results;
+- a marker for each step's decision token;
+- one strip per fully stored layer (`full_L{l}`), shaded by residual norm. Hover a cell for the
+  layer, token and value. A run with a `capture_error` shows the error instead of strips.
+
+Strips are capped at the first 2000 tokens, which keeps a page under about 1 MB.
+`view_diff(run_a, run_b)` writes `run_b/diff.html`. It puts the two runs side by side and lists:
+- the first divergent step;
+- changed calls, argument by argument;
+- the branch's steer settings.
+
+All run text is HTML-escaped: model output and tool results are untrusted.
+
 ## License
 MIT; see [LICENSE](LICENSE).

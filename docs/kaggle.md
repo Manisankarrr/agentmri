@@ -1,7 +1,7 @@
 # Running agentmri on a Kaggle T4
 
-One session covers four jobs: the format check, batch collection, steering branches, and downloading
-the results. Branch on the same GPU you collected on. Greedy runs repeat exactly only on the same
+One session covers five jobs: the format check, batch collection, probes, steering branches, and
+downloading the results. Branch on the same GPU you collected on. Greedy runs repeat exactly only on the same
 device and dtype, so a T4 recording must be branched on a T4.
 
 ## Before you start
@@ -42,16 +42,42 @@ every later command (1B in fp32 is about 4 GB and fits). 4B in fp32 doesn't fit 
 Read the `...naming a real tool` line and the `labels` line, not just `well-formed`. On 270M, every
 "well-formed" call was a word-for-word copy of the template's example `function_name(arg="value")`.
 
-## Cell 4: collect 100 runs on 1B, with capture
+## Cell 4: collect 100 tasks × 3 repeats on 1B, with capture
 ```bash
-!python scripts/collect.py unsloth/gemma-3-1b-it --tasks basic --n 100 --out /kaggle/working/runs/1b
+!python scripts/collect.py unsloth/gemma-3-1b-it --tasks basic --n 100 --repeats 3 --out /kaggle/working/runs/1b
 ```
-This makes 100 distinct tasks (33 weather, 34 conversion, 33 capital lookups), each run once with
-greedy decoding. Add `--repeats 3` for sampled repeats per task (seeds 1 and 2, temperature 0.7).
-These help task-grouped probe splits. The script is resumable: run the same command again and it
-skips finished runs.
+This makes 100 distinct tasks (33 weather, 34 conversion, 33 capital lookups), 300 runs in total.
+Repeat 0 of each task is greedy. Repeats 1 and 2 are sampled with seeds 1 and 2 at temperature 0.7.
 
-## Cell 5: steering branches (same session, same GPU)
+Why 3 repeats: `probe()` reports a task-identity baseline only when tasks repeat. That baseline
+shows how far simply recognising a task gets you. Without repeats it reads "n/a (no repeats)", and
+you can't tell whether the probe reads more than task identity.
+
+Estimated time: 5–10 s per run, so 300 runs take about 25–50 min. Estimated disk: about 2.8 MB per
+run, so about 0.85 GB (table below). If the session is short, use `--n 60` (180 runs, about 15–30
+min).
+
+The script is resumable: run the same command again and it skips finished runs.
+
+## Cell 5: probes on the collected runs
+```bash
+%%bash
+OUT=/kaggle/working/runs/1b
+for T in correct wrong_argument; do
+  if python scripts/probe.py $OUT --target $T; then
+    cp $OUT/probe.json $OUT/probe_$T.json
+  else
+    echo "skipping $T (message above; e.g. a single class)"
+  fi
+done
+```
+Each run prints the per-layer AUROC table and the baselines. Every target writes `probe.json`, so
+each one is copied to `probe_<target>.json` and Cell 7 zips them with the runs. If a target has
+only one class (for example, no `wrong_argument` runs), the script prints that and the loop moves
+on. Read the margin line: a best layer that doesn't beat the best real baseline by 0.05 AUROC is
+probably reading task difficulty or format, not the decision.
+
+## Cell 6: steering branches (same session, same GPU)
 ```python
 import json, dataclasses, torch
 from pathlib import Path
@@ -86,7 +112,7 @@ for d in bad[:20]:
 This is a baseline only. The vector is trained and evaluated on the same runs, so it isn't evidence
 of anything until probes with task-grouped splits exist.
 
-## Cell 6: download
+## Cell 7: download
 ```bash
 !cd /kaggle/working && zip -qr runs_1b.zip runs && ls -lh runs_1b.zip
 ```
@@ -95,6 +121,9 @@ session ends unless you save a version. To keep them, use "Save Version → Save
 download the zip as you go. To resume in a new session, upload the zip as a Dataset, unzip it into
 `/kaggle/working`, and rerun Cell 4. Finished runs are skipped.
 
+To look at a run offline, open `view.html` after `python scripts/view.py <run dir>`. For a branch
+next to its original, use `--diff`.
+
 ## Expected disk use and time (estimates, not measured on a T4)
 Disk use is extrapolated from 270M on a Mac: one 2-step run of 165 tokens gave a 0.77 MB shard
 (d_model 640, 18 layers, bf16). 4 runs of the `basic` set gave 6.1 MB, about 1.5 MB per run. The
@@ -102,13 +131,13 @@ step-0 prompt of a `basic` task measures 260 tokens, mostly the 3 tool schemas. 
 below are derived from these with this formula, not measured. In fp16 the shard is about
 `3 × tokens × d_model × 2 B` for the full layers, plus `(steps + spans) × layers × d_model × 2 B`.
 
-| Model | d_model / layers | Weights download | Shard per run | 100 runs |
-|---|---|---|---|---|
-| gemma-3-1b-it | 1152 / 26 | ~2 GB | ~2.8 MB | ~0.3 GB |
-| gemma-3-4b-it | 2560 / 34 | ~8.6 GB | ~6.5 MB | ~0.65 GB |
+| Model | d_model / layers | Weights download | Shard per run | 100 runs | 300 runs (Cell 4) |
+|---|---|---|---|---|---|
+| gemma-3-1b-it | 1152 / 26 | ~2 GB | ~2.8 MB | ~0.3 GB | ~0.85 GB |
+| gemma-3-4b-it | 2560 / 34 | ~8.6 GB | ~6.5 MB | ~0.65 GB | ~2 GB |
 
 The time figures are a guess: HF `generate` at batch 1 on a T4 in fp16 runs at roughly 25–35
 tokens/s for 1B. With replies of 20–60 tokens and 2–3 steps, that's about 5–10 s per run, so 100
-runs take 10–20 minutes. Capture adds well under a second per run. 4B is about 2–3× slower, so
-format_rate with 20 tasks takes 5–10 minutes. Cell 5 runs 4 branches for each of 20 runs, which is
+runs take 10–20 minutes, and Cell 4's 300 runs take 25–50 minutes. Capture adds well under a second per run. 4B is about 2–3× slower, so
+format_rate with 20 tasks takes 5–10 minutes. Cell 6 runs 4 branches for each of 20 runs, which is
 about the cost of 80 more runs.

@@ -6,6 +6,7 @@ from agentmri.capture import capture, load_activations
 from agentmri.probe import probe
 from agentmri.spans import Span, span_map
 from agentmri.templates import GEMMA3_TOOLS
+from agentmri.view import view, view_diff
 
 __all__ = [
     "Diff",
@@ -24,4 +25,6 @@ __all__ = [
     "run_agent",
     "span_map",
     "steering_vector",
+    "view",
+    "view_diff",
 ]
