@@ -11,7 +11,7 @@ import torch
 from safetensors import safe_open
 from safetensors.torch import save_file
 
-from agentmri.agent import Trace, _ids, check_alignment
+from agentmri.agent import Trace, check_alignment, encode_ids
 from agentmri.templates import GEMMA3_TOOLS
 
 SHARD = "activations.safetensors"
@@ -22,7 +22,7 @@ def default_layers_full(n_layers: int) -> list[int]:
     return sorted({round(f * (n_layers - 1)) for f in (0.6, 0.8, 1.0)})
 
 
-def _decoder_layers(model: torch.nn.Module) -> str:
+def decoder_layers(model: torch.nn.Module) -> str:
     """Dotted path of the text decoder's layer list (model.layers, or language_model.layers in Gemma 3 4B+)."""
     n = model.config.get_text_config().num_hidden_layers
     found = [name for name, m in model.named_modules()
@@ -48,9 +48,9 @@ def capture(trace: Trace, model: Any, tokenizer: Any, run_dir: str | Path, layer
     spans = check_alignment(trace, tokenizer, chat_template)
     if not trace.prompt_ids:
         raise ValueError("trace has no prompt_ids (record it with hf_generator), so decision tokens are unknown")
-    ids = _ids(tokenizer.apply_chat_template(
+    ids = encode_ids(tokenizer.apply_chat_template(
         trace.messages, tools=trace.tool_schemas, chat_template=chat_template, tokenize=True))
-    path = _decoder_layers(model)
+    path = decoder_layers(model)
     n = len(model.get_submodule(path))
     layers_full = default_layers_full(n) if layers_full is None else sorted(layers_full)
 

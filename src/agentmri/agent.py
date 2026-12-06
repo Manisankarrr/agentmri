@@ -91,6 +91,7 @@ class Trace:
     branched_at: int | None = None  # set by branch(): steps before this are copied from the original
     steer: dict | None = None  # set by branch(): {layer, alpha, vector_norm, vector_hash}
     n_start_messages: int | None = None  # messages given to run_agent; generated steps come after them
+    generation_config: dict | None = None  # model.generation_config diff (e.g. Gemma's implicit top_k/top_p)
 
     def save(self, dir: str | Path) -> Path:
         """Write dir/trace.jsonl and dir/meta.json; activation shards can sit beside them later."""
@@ -191,7 +192,8 @@ class RecordedTools:
         return _call_tool(self.live_tools, step, name, args)
 
 
-def _ids(encoded: Any) -> list[int]:
+def encode_ids(encoded: Any) -> list[int]:
+    """apply_chat_template output (a list, or a BatchEncoding in newer transformers) -> token ids."""
     return list(encoded["input_ids"] if isinstance(encoded, Mapping) else encoded)
 
 
@@ -206,7 +208,7 @@ def hf_generator(model: Any, tokenizer: Any, chat_template: str = GEMMA3_TOOLS, 
     sampling = {"do_sample": False, "max_new_tokens": max_new_tokens, **sampling}
 
     def generate(messages: list[dict], tool_schemas: list[dict] | None) -> str:
-        ids = _ids(tokenizer.apply_chat_template(
+        ids = encode_ids(tokenizer.apply_chat_template(
             messages, tools=tool_schemas, chat_template=chat_template, add_generation_prompt=True, tokenize=True))
         generate.prompt_ids.append(ids)
         # Seed by step, so a replay that reaches step k with the same prompt samples the same reply.
@@ -221,7 +223,9 @@ def hf_generator(model: Any, tokenizer: Any, chat_template: str = GEMMA3_TOOLS, 
     generate.prompt_ids, generate.generated_ids = [], []
     generate.meta = {"model_id": getattr(model.config, "_name_or_path", None),
                      "template_hash": template_hash(chat_template), "sampling": sampling, "seed": seed,
-                     "dtype": str(model.dtype).removeprefix("torch.")}
+                     "dtype": str(model.dtype).removeprefix("torch."),
+                     "generation_config": (model.generation_config.to_diff_dict()
+                                           if getattr(model, "generation_config", None) else None)}
     return generate
 
 
@@ -235,7 +239,7 @@ def check_alignment(trace: Trace, tokenizer: Any, chat_template: str = GEMMA3_TO
             f"chat_template hash {template_hash(chat_template)} != recorded {trace.template_hash}: the template "
             "changed since this run was recorded (likely an agentmri upgrade); pass the original chat_template")
     spans = span_map(tokenizer, trace.messages, trace.tool_schemas, chat_template)
-    full = _ids(tokenizer.apply_chat_template(
+    full = encode_ids(tokenizer.apply_chat_template(
         trace.messages, tools=trace.tool_schemas, chat_template=chat_template, tokenize=True))
     for k, p in enumerate(trace.prompt_ids):
         if full[: len(p)] != p:

@@ -6,30 +6,9 @@ import pytest
 import torch
 
 from agentmri import GEMMA3_TOOLS, Trace, capture, check_alignment, hf_generator, load_activations, run_agent
-from test_agent import TOOLS, FakeModel, block
+from conftest import SCHEMAS, START, TOOLS, FakeModel, block, tiny_gemma
 
 transformers = pytest.importorskip("transformers")
-
-
-@pytest.fixture(scope="module")
-def tok():
-    try:  # ungated mirror of google/gemma-3-1b-it's tokenizer; no weights are downloaded
-        return transformers.AutoTokenizer.from_pretrained("unsloth/gemma-3-1b-it")
-    except OSError as e:
-        pytest.skip(f"Gemma 3 tokenizer unavailable: {e}")
-
-
-def tiny_gemma(dtype=torch.float32, n_layers=4):
-    cfg = transformers.Gemma3TextConfig(
-        vocab_size=262208, hidden_size=64, intermediate_size=128, num_hidden_layers=n_layers,
-        num_attention_heads=2, num_key_value_heads=1, head_dim=32, sliding_window=8,
-        layer_types=["sliding_attention"] * (n_layers - 1) + ["full_attention"])
-    torch.manual_seed(0)
-    return transformers.Gemma3ForCausalLM(cfg).to(dtype).eval()
-
-
-SCHEMAS = [{"type": "function", "function": {"name": "get_weather", "parameters": {"city": "string"}}}]
-START = [{"role": "system", "content": "Be brief."}, {"role": "user", "content": "weather in Chennai?"}]
 
 
 def scripted_trace(tok):
@@ -146,3 +125,13 @@ def test_slow_capture_gemma_270m(tmp_path):
     print(f"\n{device} {meta['dtype']}: {meta['n_tokens']} tokens, {len(trace.prompt_ids)} steps, "
           f"layers_full={meta['layers_full']}, shard {path.stat().st_size / 1e6:.2f} MB, "
           f"capture {time.perf_counter() - t0:.2f}s")
+
+
+def test_trace_records_the_models_generation_config(tok, tmp_path):
+    model = tiny_gemma()
+    model.generation_config.top_k, model.generation_config.top_p = 64, 0.95  # like Gemma's shipped config
+    trace = run_agent(hf_generator(model, tok, max_new_tokens=2), TOOLS, START, SCHEMAS)
+    assert trace.generation_config == model.generation_config.to_diff_dict()
+    assert trace.generation_config["top_k"] == 64 and trace.generation_config["top_p"] == 0.95
+    trace.save(tmp_path)
+    assert Trace.load(tmp_path).generation_config == trace.generation_config

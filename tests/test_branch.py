@@ -1,24 +1,21 @@
 import os
-import sys
-from pathlib import Path
 
 import pytest
 import torch
 
 from agentmri import Trace, branch, capture, compare, hf_generator, load_activations, run_agent, steering_vector
-from test_agent import TOOLS, FakeModel, block
-from test_capture import SCHEMAS, START, tiny_gemma, tok  # noqa: F401  (tok is a fixture)
+from conftest import SCHEMAS, START, TOOLS, FakeModel, block, tiny_gemma
 
 
 def call(city):
     return block(f'get_weather(city="{city}")')
 
 
-def tiny_run(model, tok, n=6):  # noqa: F811
+def tiny_run(model, tok, n=6):
     return run_agent(hf_generator(model, tok, max_new_tokens=n), TOOLS, START, SCHEMAS)
 
 
-def test_unsteered_branch_reproduces_a_real_greedy_run(tok):  # noqa: F811
+def test_unsteered_branch_reproduces_a_real_greedy_run(tok):
     model = tiny_gemma()
     trace = tiny_run(model, tok)
     new, diff = branch(trace, model, tok, at_step=0)
@@ -27,7 +24,7 @@ def test_unsteered_branch_reproduces_a_real_greedy_run(tok):  # noqa: F811
     assert diff.first_divergent_step is None and diff.calls_changed == [] and diff.replay_diverged_at is None
 
 
-def test_unsteered_branch_mid_run_replays_recorded_tools(tok):  # noqa: F811
+def test_unsteered_branch_mid_run_replays_recorded_tools(tok):
     replies = [call("Oslo"), call("Lima"), "Done."]
     trace = run_agent(hf_generator(FakeModel(tok, replies), tok), TOOLS, START, SCHEMAS)
     live = {"get_weather": lambda city: "LIVE"}  # must not be used while calls match
@@ -36,7 +33,7 @@ def test_unsteered_branch_mid_run_replays_recorded_tools(tok):  # noqa: F811
     assert diff.first_divergent_step is None and diff.replay_diverged_at is None
 
 
-def test_diff_reports_first_divergent_step_and_argument_change(tok):  # noqa: F811
+def test_diff_reports_first_divergent_step_and_argument_change(tok):
     trace = run_agent(hf_generator(FakeModel(tok, [call("Oslo"), call("Lima"), "Done."]), tok), TOOLS, START, SCHEMAS)
     other = FakeModel(tok, [call("Oslo"), call("Quito"), "Done."])
     new, diff = branch(trace, other, tok, at_step=1, live_tools={"get_weather": lambda city: f"LIVE {city}"})
@@ -57,7 +54,7 @@ def test_compare_aligns_calls_within_steps():
     assert diff.calls_removed == [h, g] and diff.calls_added == []
 
 
-def test_history_with_an_assistant_turn_branches_at_step_0(tok):  # noqa: F811
+def test_history_with_an_assistant_turn_branches_at_step_0(tok):
     history = [{"role": "user", "content": "hi"}, {"role": "assistant", "content": "Hello."},
                {"role": "user", "content": "weather in Oslo?"}]
     # FakeModel indexes replies by model turns in the prompt; replies[0] is the history turn
@@ -69,13 +66,13 @@ def test_history_with_an_assistant_turn_branches_at_step_0(tok):  # noqa: F811
     assert new.n_start_messages == 3
 
 
-def test_branch_refuses_a_different_dtype(tok):  # noqa: F811
+def test_branch_refuses_a_different_dtype(tok):
     trace = tiny_run(tiny_gemma(), tok)
     with pytest.raises(ValueError, match="same dtype the run was recorded with"):
         branch(trace, tiny_gemma(torch.bfloat16), tok, at_step=0)
 
 
-def test_steering_leaves_positions_before_the_decision_token_untouched(tok):  # noqa: F811
+def test_steering_leaves_positions_before_the_decision_token_untouched(tok):
     model = tiny_gemma()
     trace = tiny_run(model, tok)
     decision = len(trace.prompt_ids[0]) - 1
@@ -96,7 +93,7 @@ def test_steering_leaves_positions_before_the_decision_token_untouched(tok):  # 
     assert not torch.equal(plain[:, decision], steered[:, decision])
 
 
-def test_hook_is_removed_when_generation_raises(tok, monkeypatch):  # noqa: F811
+def test_hook_is_removed_when_generation_raises(tok, monkeypatch):
     model = tiny_gemma()
     trace = tiny_run(model, tok)
 
@@ -109,7 +106,7 @@ def test_hook_is_removed_when_generation_raises(tok, monkeypatch):  # noqa: F811
     assert all(not layer._forward_hooks for layer in model.model.layers)
 
 
-def test_steering_changes_tokens_and_leaves_model_clean(tok):  # noqa: F811
+def test_steering_changes_tokens_and_leaves_model_clean(tok):
     model = tiny_gemma()
     trace = tiny_run(model, tok)
     x = torch.tensor([trace.prompt_ids[0]])
@@ -126,7 +123,7 @@ def test_steering_changes_tokens_and_leaves_model_clean(tok):  # noqa: F811
         assert torch.equal(model(x).logits, before)
 
 
-def test_steering_vector_is_mean_difference_in_model_dtype(tok, tmp_path):  # noqa: F811
+def test_steering_vector_is_mean_difference_in_model_dtype(tok, tmp_path):
     model = tiny_gemma(torch.bfloat16)
     dirs = []
     for i, n in enumerate([3, 5, 7]):
@@ -146,11 +143,10 @@ def test_slow_collect_steer_branch_270m(tmp_path):
 
     from agentmri import Trace
     from agentmri.tasks import TASK_SETS
-    sys.path.insert(0, str(Path(__file__).parents[1] / "scripts"))
-    from collect import collect, summary
+    from agentmri.collect import collect, summary
 
     name = "unsloth/gemma-3-270m-it"
-    tok = transformers.AutoTokenizer.from_pretrained(name)  # noqa: F811
+    tok = transformers.AutoTokenizer.from_pretrained(name)
     device = "mps" if torch.backends.mps.is_available() else "cpu"
     model = transformers.AutoModelForCausalLM.from_pretrained(name, dtype="auto").to(device).eval()
     collect(model, tok, TASK_SETS["basic"][:4], tmp_path, max_new_tokens=64)
@@ -166,3 +162,13 @@ def test_slow_collect_steer_branch_270m(tmp_path):
     print(f"steered (layer {layer}, alpha 8, |v|={v.float().norm():.1f}):", d1)
     first = next(i for i, m in enumerate(trace.messages) if m["role"] == "assistant")
     print("original:", repr(trace.messages[first]["raw"]), "\nsteered: ", repr(steered.messages[first]["raw"]))
+
+
+def test_old_trace_without_max_steps_needs_it_explicitly(tok):
+    model = tiny_gemma()
+    trace = tiny_run(model, tok)
+    trace.max_steps = None  # as in traces recorded before max_steps was stored
+    with pytest.raises(ValueError, match="pass branch\\(..., max_steps=N\\)"):
+        branch(trace, model, tok, at_step=0)
+    new, diff = branch(trace, model, tok, at_step=0, max_steps=8)
+    assert new.messages == trace.messages and diff.first_divergent_step is None

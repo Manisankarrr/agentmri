@@ -8,7 +8,7 @@ from typing import Any
 import torch
 
 from agentmri.agent import RecordedTools, Trace, check_alignment, hf_generator, run_agent
-from agentmri.capture import _decoder_layers, load_activations
+from agentmri.capture import decoder_layers, load_activations
 from agentmri.templates import GEMMA3_TOOLS
 
 
@@ -45,14 +45,20 @@ def compare(a: Trace, b: Trace, replay_diverged_at: int | None = None) -> Diff:
 
 
 def branch(trace: Trace, model: Any, tokenizer: Any, at_step: int, steer: tuple[int, torch.Tensor, float] | None = None,
-           live_tools: dict | None = None, chat_template: str = GEMMA3_TOOLS) -> tuple[Trace, Diff]:
+           live_tools: dict | None = None, chat_template: str = GEMMA3_TOOLS,
+           max_steps: int | None = None) -> tuple[Trace, Diff]:
     """Re-generate the run from step at_step, with the same sampling settings and seed.
 
     Messages before step at_step's reply are kept exactly as recorded; tool results come from the
     recording until a call differs, then from live_tools (or an error). steer = (layer, vector, alpha)
     adds alpha * vector to that decoder layer's output at every position from step at_step's decision
     token on. With steer=None on the same device the branch must equal the original (greedy).
+    max_steps defaults to the recorded one; traces from before it was recorded must pass it.
     """
+    max_steps = max_steps or trace.max_steps
+    if max_steps is None:
+        raise ValueError("this trace predates recorded max_steps: pass branch(..., max_steps=N) with the value "
+                         "the run used, or the branch may stop at a different step than the original")
     check_alignment(trace, tokenizer, chat_template)  # also refuses a trace recorded with another template
     dtype = str(model.dtype).removeprefix("torch.")
     if trace.dtype is not None and trace.dtype != dtype:
@@ -79,13 +85,13 @@ def branch(trace: Trace, model: Any, tokenizer: Any, at_step: int, steer: tuple[
             h = h + (pos[0] >= decision).to(h.dtype)[None, :, None] * delta  # cached steps see absolute positions
             return (h, *out[1:]) if isinstance(out, tuple) else h
 
-        handle = model.get_submodule(_decoder_layers(model))[layer].register_forward_hook(add, with_kwargs=True)
+        handle = model.get_submodule(decoder_layers(model))[layer].register_forward_hook(add, with_kwargs=True)
         raw = vector.detach().cpu().contiguous().view(torch.uint8).numpy().tobytes()
         steer_meta = {"layer": layer, "alpha": alpha, "vector_norm": vector.float().norm().item(),
                       "vector_hash": hashlib.sha256(raw).hexdigest()[:16]}
     try:
         new = run_agent(gen, tools, trace.messages[: replies[at_step]], trace.tool_schemas,
-                        max_steps=trace.max_steps or 8, start_step=at_step)
+                        max_steps=max_steps, start_step=at_step)
     finally:
         if handle is not None:
             handle.remove()  # the caller's model is unchanged afterwards

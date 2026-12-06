@@ -1,15 +1,12 @@
 import json
-import sys
-from pathlib import Path
 
 import pytest
+import torch
 
 from agentmri import Trace
-from agentmri.tasks import TASK_SETS, label_run
-from test_capture import tiny_gemma, tok  # noqa: F401  (tok is a fixture)
-
-sys.path.insert(0, str(Path(__file__).parents[1] / "scripts"))
-from collect import collect, summary  # noqa: E402
+from agentmri.tasks import TASK_SETS, check_task_ids, label_run
+from agentmri.collect import collect, summary
+from conftest import tiny_gemma
 
 TASK = {"task_id": "convert-12-km-miles", "family": "convert", "question": "Convert 12 km to miles.",
         "tool": "convert_units", "arguments": {"value": 12, "from_unit": "km", "to_unit": "miles"}}
@@ -39,7 +36,7 @@ def test_task_set_has_unique_ids_and_covers_families():
     assert {t["family"] for t in tasks[:3]} == {"weather", "convert", "capital"}
 
 
-def test_resume_skips_finished_runs(tok, tmp_path):  # noqa: F811
+def test_resume_skips_finished_runs(tok, tmp_path):
     model, tasks = tiny_gemma(), TASK_SETS["basic"][:2]
     assert collect(model, tok, tasks, tmp_path, max_new_tokens=4) == 2
     assert sorted(p.name for p in (tmp_path / "weather-chennai-0").iterdir()) == [
@@ -50,8 +47,8 @@ def test_resume_skips_finished_runs(tok, tmp_path):  # noqa: F811
     assert summary(tmp_path)["runs"] == 2
 
 
-def test_any_capture_error_is_logged_and_skipped_on_rerun(tok, tmp_path, monkeypatch):  # noqa: F811
-    import collect as collect_module
+def test_any_capture_error_is_logged_and_skipped_on_rerun(tok, tmp_path, monkeypatch):
+    import agentmri.collect as collect_module
 
     def misaligned(*a, **k):
         raise ValueError("step 0's prompt is not a prefix of the final rendered run")
@@ -65,7 +62,7 @@ def test_any_capture_error_is_logged_and_skipped_on_rerun(tok, tmp_path, monkeyp
     assert collect(model, tok, tasks, tmp_path, max_new_tokens=1) == 0  # rerun skips, doesn't crash
 
 
-def test_capture_failure_is_logged_and_batch_continues(tok, tmp_path):  # noqa: F811
+def test_capture_failure_is_logged_and_batch_continues(tok, tmp_path):
     model = tiny_gemma()
     model.model.layers[2].register_forward_hook(lambda m, a, out: out.fill_(float("inf")))
     assert collect(model, tok, TASK_SETS["basic"][:2], tmp_path, max_new_tokens=1) == 2
@@ -73,3 +70,24 @@ def test_capture_failure_is_logged_and_batch_continues(tok, tmp_path):  # noqa: 
     assert len(index) == 2 and all("layer 2" in r["capture_error"] for r in index)
     assert not list(tmp_path.glob("*/activations.safetensors"))
     assert summary(tmp_path)["capture_failures"] == 2
+
+
+def test_resume_refuses_a_different_dtype_or_model(tok, tmp_path):
+    tasks = TASK_SETS["basic"][:1]
+    collect(tiny_gemma(), tok, tasks, tmp_path, max_new_tokens=1, do_capture=False)
+    assert json.loads((tmp_path / "collect.json").read_text())["dtype"] == "float32"
+    with pytest.raises(ValueError, match="use a new out dir"):
+        collect(tiny_gemma(torch.bfloat16), tok, tasks, tmp_path, max_new_tokens=1)
+    other = tiny_gemma()
+    other.config._name_or_path = "someone/else"
+    with pytest.raises(ValueError, match="use a new out dir"):
+        collect(other, tok, tasks, tmp_path, max_new_tokens=1)
+
+
+@pytest.mark.parametrize("bad", ["../escape", "a/b", "/abs", "Upper", "", ".hidden", "-dash", "sp ace"])
+def test_unsafe_task_ids_are_refused_before_any_write(bad, tmp_path):
+    with pytest.raises(ValueError, match="must match"):
+        check_task_ids([{"task_id": bad}])
+    with pytest.raises(ValueError, match="must match"):
+        collect(None, None, [{**TASK, "task_id": bad}], tmp_path / "out")
+    assert not (tmp_path / "out").exists()

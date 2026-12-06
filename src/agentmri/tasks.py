@@ -1,5 +1,6 @@
 """Synthetic tool-use tasks with expected calls, so runs label themselves (no judge needed)."""
 
+import re
 import zlib
 
 from agentmri.agent import Trace
@@ -53,6 +54,17 @@ SCHEMAS = [
 SYSTEM = {"role": "system", "content": "Answer using the tools when they help."}
 
 
+TASK_ID = re.compile(r"^[a-z0-9][a-z0-9_.-]*$")
+
+
+def check_task_ids(tasks: list[dict]) -> list[dict]:
+    """Raise on a task_id that isn't a safe directory name (it becomes out/{task_id}-{i}/)."""
+    for t in tasks:
+        if not TASK_ID.match(t["task_id"]):
+            raise ValueError(f"task_id {t['task_id']!r} must match {TASK_ID.pattern}")
+    return tasks
+
+
 def _task(family, key, question, tool, **arguments):
     return {"task_id": f"{family}-{key}".lower().replace(" ", "_"), "family": family, "question": question,
             "tool": tool, "arguments": arguments}
@@ -68,7 +80,7 @@ def _basic() -> list[dict]:
     return [f[i] for i in range(longest) for f in (weather, convert, capital) if i < len(f)]
 
 
-TASK_SETS = {"basic": _basic()}
+TASK_SETS = {"basic": check_task_ids(_basic())}
 
 
 def messages_for(task: dict) -> list[dict]:

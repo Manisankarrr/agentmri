@@ -8,10 +8,10 @@ import argparse
 import re
 from collections import Counter
 
-import torch
-from transformers import AutoModelForCausalLM, AutoTokenizer
+from transformers import AutoTokenizer
 
 from agentmri import hf_generator, run_agent
+from agentmri.models import load_model
 from agentmri.tasks import SCHEMAS, TASK_SETS, TOOLS, label_run, messages_for
 
 PRINT_CALL = re.compile(r"```tool_code\s*\n\s*print\(")
@@ -26,16 +26,14 @@ def main():
     ap.add_argument("--dtype", default=None, choices=["float16", "bfloat16", "float32"],
                     help="default: float16 on CUDA (T4 has no bf16), the model's own elsewhere; "
                          "use float32 if capture reports fp16 overflow")
-    ap.add_argument("--device", default="cuda" if torch.cuda.is_available()
-                    else "mps" if torch.backends.mps.is_available() else "cpu")
+    ap.add_argument("--device", default=None, help="default: cuda > mps > cpu")
     args = ap.parse_args()
 
     tok = AutoTokenizer.from_pretrained(args.model)
-    model = AutoModelForCausalLM.from_pretrained(
-        args.model, dtype=getattr(torch, args.dtype) if args.dtype else torch.float16 if args.device == "cuda" else "auto").to(args.device).eval()
+    model = load_model(args.model, args.device, args.dtype)
     gen = hf_generator(model, tok, max_new_tokens=args.max_new_tokens)
     tasks = TASK_SETS[args.tasks][: args.n]
-    print(f"{args.model} on {args.device} ({model.dtype}), {len(tasks)} tasks")
+    print(f"{args.model} on {model.device} ({model.dtype}), {len(tasks)} tasks")
 
     called = real = malformed = no_tool = used_print = 0
     errors, labels = Counter(), Counter()

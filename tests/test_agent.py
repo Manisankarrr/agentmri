@@ -3,10 +3,7 @@ import os
 import pytest
 
 from agentmri import RecordedTools, Trace, check_alignment, hf_generator, parse_tool_calls, run_agent
-
-
-def block(src):
-    return f"```tool_code\n{src}\n```"
+from conftest import TOOLS, FakeModel, block
 
 
 # --- parser ---
@@ -78,7 +75,6 @@ def scripted(*replies):
     return generate
 
 
-TOOLS = {"get_weather": lambda city: f"31 C sunny in {city}"}
 START = [{"role": "user", "content": "weather in Chennai?"}]
 
 
@@ -150,31 +146,6 @@ def test_replay_reproduces_and_detects_divergence():
 
 
 # --- alignment with the real Gemma tokenizer ---
-
-@pytest.fixture(scope="module")
-def tok():
-    transformers = pytest.importorskip("transformers")
-    try:
-        return transformers.AutoTokenizer.from_pretrained("unsloth/gemma-3-1b-it")
-    except OSError as e:
-        pytest.skip(f"Gemma 3 tokenizer unavailable: {e}")
-
-
-class FakeModel:
-    """Stands in for an HF model: .generate appends replies[k] at step k (counted from the prompt's
-    model turns), so a branch that resumes mid-run gets the same reply for the same step."""
-
-    def __init__(self, tok, replies):
-        import torch
-        self.torch, self.tok, self.replies = torch, tok, list(replies)
-        self.device, self.dtype = torch.device("cpu"), torch.float32
-        self.config = type("C", (), {"_name_or_path": "fake/gemma"})()
-
-    def generate(self, x, attention_mask, **kw):
-        step = self.tok.decode(x[0]).count("<start_of_turn>model") - 1
-        reply = self.tok.encode(self.replies[step] + "<end_of_turn>", add_special_tokens=False)
-        return self.torch.cat([x, self.torch.tensor([reply])], dim=1)
-
 
 @pytest.mark.parametrize("first", ["Let me look.\n", ""], ids=["text_then_call", "call_only"])
 def test_check_alignment_on_gemma_tokenizer(tok, first):

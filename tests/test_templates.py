@@ -5,14 +5,6 @@ from agentmri import GEMMA3_TOOLS, span_map
 transformers = pytest.importorskip("transformers")
 
 
-@pytest.fixture(scope="module")
-def tok():
-    try:  # ungated mirror of google/gemma-3-1b-it's tokenizer
-        return transformers.AutoTokenizer.from_pretrained("unsloth/gemma-3-1b-it")
-    except OSError as e:
-        pytest.skip(f"Gemma 3 tokenizer unavailable: {e}")
-
-
 TOOLS = [{"type": "function", "function": {"name": "get_weather", "parameters": {"city": "string"}}}]
 CALL = {"type": "function", "function": {"name": "get_weather", "arguments": {"city": "Chennai", "days": 2}}}
 RUN = [

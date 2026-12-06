@@ -59,7 +59,7 @@ Each run lives in one directory:
 A chat template change makes older traces fail `check_alignment`. This is by design: their token
 positions would no longer match.
 
-## Batch collection: `scripts/collect.py`
+## Batch collection: `scripts/collect.py` (CLI over `agentmri.collect`)
 - **Run dirs:** each run gets `out/{task_id}-{i}/`, which holds the three files above plus
   `label.json`.
 - **Labels:** the label is `correct`, `wrong_tool`, `wrong_argument` or `no_call`. It judges the
@@ -69,7 +69,8 @@ positions would no longer match.
 - **Source of truth:** `label.json` is the record. `out/index.jsonl` is an append-only log, and it
   can miss a run that was killed between the two writes.
 - **Resume:** rerunning skips every run that has a `label.json`, including runs whose capture
-  failed. Switch `--dtype` only into a new out dir.
+  failed. Each out dir holds one model and dtype, recorded in `out/collect.json`. Resuming with a
+  different model or `--dtype` is refused, so use a new out dir for those.
 
 ## Branching
 `branch(trace, model, tok, at_step, steer=(layer, vector, alpha))` re-generates from the 0-based
@@ -80,6 +81,8 @@ generated step `at_step`. Recorded tool results are served until the calls diver
   dtype.
 - **Fairness check:** with `steer=None`, a greedy branch reproduces the original exactly (verified
   on CPU and MPS, not yet on CUDA).
+- **Old traces:** a trace recorded before `max_steps` was stored needs
+  `branch(..., max_steps=N)`. Pass the value the run used.
 
 Kaggle T4 session (format check, batch collection, steering): see [docs/kaggle.md](docs/kaggle.md).
 
