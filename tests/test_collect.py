@@ -30,6 +30,17 @@ def test_labels(trace, label):
     assert out["label"] == label and out["expected"]["name"] == "convert_units"
 
 
+def test_accent_only_flags_mismatches_that_vanish_without_accents():
+    task = next(t for t in TASK_SETS["basic2"] if t["task_id"] == "weather-accent-sao_paulo")
+    for city, label, accent_only in [("Sao Paulo", "wrong_argument", True), ("são paulo ", "correct", False),
+                                     ("Sao Paolo", "wrong_argument", False)]:
+        out = label_run(run_with(("get_weather", {"city": city})), task)
+        assert (out["label"], out["accent_only"]) == (label, accent_only)
+    lodz = next(t for t in TASK_SETS["basic2"] if t["task_id"] == "weather-accent-lodz")
+    assert label_run(run_with(("get_weather", {"city": "Lodz"})), lodz)["accent_only"]
+    assert label_run(run_with(malformed=1), task)["accent_only"] is False
+
+
 def test_task_set_has_unique_ids_and_covers_families():
     tasks = TASK_SETS["basic"]
     assert len(tasks) >= 100 and len({t["task_id"] for t in tasks}) == len(tasks)

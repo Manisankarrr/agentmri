@@ -96,8 +96,14 @@ def _basic() -> list[dict]:
     return [f[i] for i in range(longest) for f in (weather, convert, capital) if i < len(f)]
 
 
+def _strip_accents(text: str) -> str:
+    """NFKD with combining marks dropped (ł has no decomposition, so it is mapped by hand)."""
+    text = unicodedata.normalize("NFKD", text.replace("ł", "l").replace("Ł", "L"))
+    return "".join(c for c in text if not unicodedata.combining(c))
+
+
 def _slug(text: str) -> str:
-    ascii_ = unicodedata.normalize("NFKD", text.replace("ł", "l").replace("Ł", "L")).encode("ascii", "ignore").decode()
+    ascii_ = _strip_accents(text).encode("ascii", "ignore").decode()
     return re.sub(r"[^a-z0-9]+", "_", ascii_.lower()).strip("_")
 
 
@@ -162,25 +168,32 @@ def messages_for(task: dict) -> list[dict]:
     return [SYSTEM, {"role": "user", "content": task["question"]}]
 
 
-def _norm(v):
-    return v.strip().casefold() if isinstance(v, str) else v
+def _norm(v, fold=lambda s: s):
+    return fold(v.strip().casefold()) if isinstance(v, str) else v
+
+
+def _norm_args(args: dict, fold=lambda s: s) -> dict:
+    return {k: _norm(v, fold) for k, v in args.items()}
 
 
 def label_run(trace: Trace, task: dict) -> dict:
     """Judge the run's first well-formed call: correct / wrong_tool / wrong_argument / no_call.
 
     Strings compare case- and whitespace-insensitively; numbers by value (12 == 12.0, but "12" != 12).
+    Accents count (Sao Paulo != São Paulo), but accent_only marks a wrong_argument that would match without them.
     """
     malformed = sum(m["role"] == "tool" and "malformed tool_code" in m["content"] for m in trace.messages)
     expected = {"name": task["tool"], "arguments": task["arguments"]}
     if not trace.calls:
-        return {"label": "no_call", "expected": expected, "actual": None, "malformed": malformed}
+        return {"label": "no_call", "expected": expected, "actual": None, "malformed": malformed, "accent_only": False}
     first = trace.calls[0]
     actual = {"name": first["name"], "arguments": first["arguments"]}
     if first["name"] != task["tool"]:
         label = "wrong_tool"
-    elif {k: _norm(v) for k, v in first["arguments"].items()} != {k: _norm(v) for k, v in task["arguments"].items()}:
+    elif _norm_args(first["arguments"]) != _norm_args(task["arguments"]):
         label = "wrong_argument"
     else:
         label = "correct"
-    return {"label": label, "expected": expected, "actual": actual, "malformed": malformed}
+    accent_only = label == "wrong_argument" and _norm_args(first["arguments"], _strip_accents) == _norm_args(
+        task["arguments"], _strip_accents)
+    return {"label": label, "expected": expected, "actual": actual, "malformed": malformed, "accent_only": accent_only}
