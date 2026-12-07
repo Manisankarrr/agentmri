@@ -10,6 +10,18 @@ device and dtype, so a T4 recording must be branched on a T4.
 - No Hugging Face login is needed. The `unsloth/gemma-3-*-it` repos are ungated copies of Google's
   weights.
 
+## Run it as a committed version (recommended)
+Use **Save Version → Save & Run All (Commit)**, not an interactive session:
+- Kaggle stops idle interactive sessions (the "Are you still there?" prompt) and wipes
+  `/kaggle/working` when it does.
+- A committed version runs to the end without you and keeps its output files. You can download
+  them later from the version's Output tab.
+
+For a committed run:
+- Leave out Cells 2–3; run them interactively first, on their own.
+- Run Cells 1, 4, 5, 6, 7. Cell 5 zips the runs before Cell 6 starts steering, so a steering
+  failure can't lose them.
+
 ## Cell 1: get the code and install
 ```bash
 !nvidia-smi --query-gpu=name,memory.total --format=csv
@@ -77,8 +89,16 @@ only one class (for example, no `wrong_argument` runs), the script prints that a
 on. Read the margin line: a best layer that doesn't beat the best real baseline by 0.05 AUROC is
 probably reading task difficulty or format, not the decision.
 
+Zip now, before steering, so a failure in Cell 6 can't cost you the runs:
+```bash
+!cd /kaggle/working && zip -qr runs_1b.zip runs && ls -lh runs_1b.zip
+```
+
 ## Cell 6: steering branches (same session, same GPU)
 ```python
+# The cloned repo folder shadows the editable install ("cannot import name 'Trace' from 'agentmri'
+# (unknown location)"), so import from its src/ directly.
+import sys; sys.path.insert(0, "/kaggle/working/agentmri/src"); sys.modules.pop("agentmri", None)
 import json, dataclasses, torch
 from pathlib import Path
 from transformers import AutoModelForCausalLM, AutoTokenizer
@@ -116,13 +136,20 @@ of anything until probes with task-grouped splits exist.
 ```bash
 !cd /kaggle/working && zip -qr runs_1b.zip runs && ls -lh runs_1b.zip
 ```
-Download the zip from the Output panel. Files in `/kaggle/working` are lost when an interactive
-session ends unless you save a version. To keep them, use "Save Version → Save & Run All", or
-download the zip as you go. To resume in a new session, upload the zip as a Dataset, unzip it into
+This re-zips the runs with the branches. Measured: 1.1 GB for 300 runs plus branches.
+
+Download the zip from the Output panel, or from the committed version's Output tab. Files in
+`/kaggle/working` are lost when an interactive session ends; a committed version keeps them. To resume in a new session, upload the zip as a Dataset, unzip it into
 `/kaggle/working`, and rerun Cell 4. Finished runs are skipped.
 
 To look at a run offline, open `view.html` after `python scripts/view.py <run dir>`. For a branch
 next to its original, use `--diff`.
+
+## Troubleshooting
+- **"ConcurrencyViolation ... Sequence number"**: a conflict while saving the notebook (for example,
+  two tabs saving at once). It doesn't affect the run or its files. Reload the editor.
+- **Commands for your own machine:** a line like `ls ~/Downloads` or `unzip runs_1b.zip` that works
+  on the downloaded zip runs in a terminal on your Mac, not in a notebook cell.
 
 ## Expected disk use and time (estimates, not measured on a T4)
 Disk use is extrapolated from 270M on a Mac: one 2-step run of 165 tokens gave a 0.77 MB shard
