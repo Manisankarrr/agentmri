@@ -46,19 +46,47 @@ in each summary. A failure that reads `non-finite residual at layer
 L, token T (torch.float16)` is the Gemma 3 fp16 overflow. In that case, add `--dtype float32` to
 every later command (1B in fp32 is about 4 GB and fits). 4B in fp32 doesn't fit on a T4.
 
-## Cell 3: format check for 1B and 4B
+## Cell 3: format check for 1B and 4B (do this before every recollection)
 ```bash
-!python scripts/format_rate.py unsloth/gemma-3-1b-it --n 20
-!python scripts/format_rate.py unsloth/gemma-3-4b-it --n 20
+!python scripts/format_rate.py unsloth/gemma-3-1b-it --tasks basic2 --n 30
+!python scripts/format_rate.py unsloth/gemma-3-4b-it --tasks basic2 --n 30
 ```
-Read the `...naming a real tool` line and the `labels` line, not just `well-formed`. On 270M, every
-"well-formed" call was a word-for-word copy of the template's example `function_name(arg="value")`.
+Run this before spending a session on collection, and pick the model from it. Read these lines, not
+just `well-formed`:
+- `...naming a real tool`;
+- the `labels` line;
+- the per-task lines for convert.
+
+You want correct and wrong_argument runs inside each family. A family that is never correct makes
+any probe read the family, not the decision.
+
+Template history:
+- The old example `function_name(arg="value")` was copied by every 270M run and by all 13 1B
+  `wrong_tool` runs.
+- The current example calls `get_time`, a tool that is never offered, so a copy shows up as an
+  honest `wrong_tool`.
+- The template also tells the model not to define functions; 1B wrote `def` bodies for every
+  convert task.
 
 ## Cell 4: collect 100 tasks × 3 repeats on 1B, with capture
 ```bash
-!python scripts/collect.py unsloth/gemma-3-1b-it --tasks basic --n 100 --repeats 3 --out /kaggle/working/runs/1b
+!python scripts/collect.py unsloth/gemma-3-1b-it --tasks basic2 --n 100 --repeats 3 --out /kaggle/working/runs/1b
 ```
 This makes 100 distinct tasks (33 weather, 34 conversion, 33 capital lookups), 300 runs in total.
+`basic2` is the harder set, where a right and a wrong argument are both plausible inside every
+family:
+- accented or multi-word city and country names;
+- unit aliases (`lbs`, `°F`, `kilometres`);
+- reordered questions ("How many miles is 30 km?");
+- number formats (`1,500`, `twelve`);
+- countries named only by a city in them.
+
+Each run's `label.json` records the task's `kind`. If Cell 3 favours 4B, use
+`unsloth/gemma-3-4b-it` here and in Cell 6. 4B runs about 2–3× slower; use `--n 60` if time is
+short.
+
+`collect` refuses an out dir recorded with a different model, dtype or chat template. Runs from
+before the current template therefore go in a new directory; they can't be resumed into.
 Repeat 0 of each task is greedy. Repeats 1 and 2 are sampled with seeds 1 and 2 at temperature 0.7.
 
 Why 3 repeats: `probe()` reports a task-identity baseline only when tasks repeat. That baseline
@@ -100,6 +128,7 @@ Zip now, before steering, so a failure in Cell 6 can't cost you the runs:
 # (unknown location)"), so import from its src/ directly.
 import sys; sys.path.insert(0, "/kaggle/working/agentmri/src"); sys.modules.pop("agentmri", None)
 import json, dataclasses, torch
+from collections import Counter
 from pathlib import Path
 from transformers import AutoModelForCausalLM, AutoTokenizer
 from agentmri import Trace, branch, load_activations, steering_vector
@@ -119,7 +148,10 @@ layer = load_activations(ok[0])[1]["layers_full"][0]
 v = steering_vector(ok, bad, layer)  # mean(correct) - mean(wrong) at the decision tokens
 
 branches = Path("/kaggle/working/runs/1b_branches")
-for d in bad[:20]:
+from agentmri.tasks import TASK_SETS, label_run
+tasks = {t["task_id"]: t for ts in TASK_SETS.values() for t in ts}
+moves = Counter()
+for d in bad[:20] + ok[:10]:  # correct runs too: a steer that breaks correct calls is not a fix
     trace = Trace.load(d)
     same, diff0 = branch(trace, model, tok, at_step=0)
     assert diff0.first_divergent_step is None, f"{d.name}: unsteered branch did not reproduce"
@@ -127,10 +159,17 @@ for d in bad[:20]:
         new, diff = branch(trace, model, tok, at_step=0, steer=(layer, v, alpha))
         new.save(branches / f"{d.name}-a{alpha}")
         (branches / f"{d.name}-a{alpha}" / "diff.json").write_text(json.dumps(dataclasses.asdict(diff)))
-        print(d.name, alpha, diff.calls_changed or diff.calls_removed or "no call change")
+        before, after = runs[d]["label"], label_run(new, tasks[runs[d]["task_id"]])["label"]
+        moves[(alpha, before, after)] += 1
+        print(d.name, alpha, before, "->", after, diff.calls_changed or diff.calls_removed or "")
+for (alpha, before, after), n in sorted(moves.items()):
+    print(f"alpha {alpha}: {before} -> {after}: {n}")
 ```
-This is a baseline only. The vector is trained and evaluated on the same runs, so it isn't evidence
-of anything until probes with task-grouped splits exist.
+Read the `correct -> ...` lines as the damage count. Steering that fixes some wrong runs but also
+breaks correct ones only moves errors around.
+
+This is a baseline only: the vector is trained and evaluated on the same runs. It isn't evidence of
+anything until a probe beats the baselines with task-grouped splits.
 
 ## Cell 7: download
 ```bash
@@ -166,5 +205,5 @@ below are derived from these with this formula, not measured. In fp16 the shard 
 The time figures are a guess: HF `generate` at batch 1 on a T4 in fp16 runs at roughly 25–35
 tokens/s for 1B. With replies of 20–60 tokens and 2–3 steps, that's about 5–10 s per run, so 100
 runs take 10–20 minutes, and Cell 4's 300 runs take 25–50 minutes. Capture adds well under a second per run. 4B is about 2–3× slower, so
-format_rate with 20 tasks takes 5–10 minutes. Cell 6 runs 4 branches for each of 20 runs, which is
-about the cost of 80 more runs.
+format_rate with 20 tasks takes 5–10 minutes. Cell 6 runs 4 branches for each of 30 runs (20 wrong, 10 correct), which is
+about the cost of 120 more runs.

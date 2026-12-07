@@ -47,6 +47,10 @@ def main():
             if k != "task_identity_within_task" and b["auroc_mean"] is not None]
     if best is None or not real:
         print("WARNING: no fold had both classes in its test set; AUROC is undefined")
+    elif best["folds_with_auroc"] < r["n_splits"]:
+        print(f"WARNING: best layer {best['layer']} (AUROC {best['auroc_mean']:.3f}) rests on {best['folds_with_auroc']} "
+              f"of {r['n_splits']} folds; the others had one class in their test set. No margin over baselines "
+              "is reported: use more groups, or groups that each contain both classes")
     elif best["auroc_mean"] < max(real) + MARGIN:
         print(f"WARNING: best layer {best['layer']} (AUROC {best['auroc_mean']:.3f}) does not beat the best "
               f"baseline ({max(real):.3f}) by {MARGIN}: the probe may only read task difficulty or format")

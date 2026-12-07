@@ -5,14 +5,16 @@ import os
 from collections import Counter
 from pathlib import Path
 
-from agentmri.agent import hf_generator, run_agent
+from agentmri.agent import hf_generator, run_agent, template_hash
 from agentmri.capture import capture
+from agentmri.templates import GEMMA3_TOOLS
 from agentmri.tasks import SCHEMAS, TOOLS, check_task_ids, label_run, messages_for
 
 
 def _guard_out_dir(out: Path, model) -> None:
-    """Record model id and dtype on the first run; refuse to mix models or dtypes in one out dir."""
-    setup = {"model_id": getattr(model.config, "_name_or_path", None), "dtype": str(model.dtype).removeprefix("torch.")}
+    """Record model id, dtype and chat template on the first run; refuse to mix them in one out dir."""
+    setup = {"model_id": getattr(model.config, "_name_or_path", None), "dtype": str(model.dtype).removeprefix("torch."),
+             "template_hash": template_hash(GEMMA3_TOOLS)}  # collect always renders with GEMMA3_TOOLS
     path = out / "collect.json"
     if not path.exists():
         path.write_text(json.dumps(setup))
@@ -20,7 +22,7 @@ def _guard_out_dir(out: Path, model) -> None:
     recorded = json.loads(path.read_text())
     if recorded != setup:
         raise ValueError(f"{out} was collected with {recorded}, not {setup}: "
-                         "use a new out dir for a different model or dtype")
+                         "use a new out dir for a different model, dtype or chat template")
 
 
 def collect(model, tokenizer, tasks, out, repeats=1, do_capture=True, layers_full=None, max_steps=3,
@@ -48,7 +50,7 @@ def collect(model, tokenizer, tasks, out, repeats=1, do_capture=True, layers_ful
                     capture(trace, model, tokenizer, run_dir, layers_full=layers_full)
                 except Exception as e:  # fp16 overflow, misalignment, OOM: log it and keep the batch going
                     error = f"{type(e).__name__}: {e}"
-            label = {"task_id": task["task_id"], "family": task["family"], "repeat": i,
+            label = {"task_id": task["task_id"], "family": task["family"], "kind": task.get("kind"), "repeat": i,
                      **label_run(trace, task), "capture_error": error}
             tmp = run_dir / "label.json.tmp"
             tmp.write_text(json.dumps(label))

@@ -69,8 +69,15 @@ positions would no longer match.
 - **Source of truth:** `label.json` is the record. `out/index.jsonl` is an append-only log, and it
   can miss a run that was killed between the two writes.
 - **Resume:** rerunning skips every run that has a `label.json`, including runs whose capture
-  failed. Each out dir holds one model and dtype, recorded in `out/collect.json`. Resuming with a
-  different model or `--dtype` is refused, so use a new out dir for those.
+  failed. Each out dir holds one model, dtype and chat template, recorded in `out/collect.json`.
+  Resuming with a different model, `--dtype` or template is refused, so use a new out dir for those.
+- **Task sets (`--tasks`):**
+  - `basic`: 102 plain tasks.
+  - `basic2`: 100 harder tasks. In every family, a right and a wrong argument are both plausible:
+    accented or multi-word names, unit aliases, reordered questions, number formats, and countries
+    named by a city in them.
+  - A basic2 task's `kind` is copied into `label.json`.
+  - City and country names are expected exactly as the question spells them, accents included.
 
 ## Branching
 `branch(trace, model, tok, at_step, steer=(layer, vector, alpha))` re-generates from the 0-based

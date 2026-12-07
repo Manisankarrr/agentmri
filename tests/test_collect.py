@@ -4,7 +4,7 @@ import pytest
 import torch
 
 from agentmri import Trace
-from agentmri.tasks import TASK_SETS, check_task_ids, label_run
+from agentmri.tasks import SCHEMAS, TASK_SETS, TOOLS, check_task_ids, label_run
 from agentmri.collect import collect, summary
 from conftest import tiny_gemma
 
@@ -34,6 +34,33 @@ def test_task_set_has_unique_ids_and_covers_families():
     tasks = TASK_SETS["basic"]
     assert len(tasks) >= 100 and len({t["task_id"] for t in tasks}) == len(tasks)
     assert {t["family"] for t in tasks[:3]} == {"weather", "convert", "capital"}
+
+
+def test_basic2_is_balanced_runnable_and_labels_within_each_family():
+    tasks = TASK_SETS["basic2"]
+    assert len(tasks) == 100 and len({t["task_id"] for t in tasks}) == 100
+    assert not {t["task_id"] for t in tasks} & {t["task_id"] for t in TASK_SETS["basic"]}  # can share an out dir
+    assert {t["family"] for t in tasks[:3]} == {"weather", "convert", "capital"}
+    for t in tasks:  # every expected call runs, and copying it exactly is "correct"
+        TOOLS[t["tool"]](**t["arguments"])
+        assert label_run(run_with((t["tool"], t["arguments"])), t)["label"] == "correct"
+    by = {t["task_id"]: t for t in tasks}
+    plausible_mistakes = [  # correct and wrong_argument can both occur inside each family
+        ("weather-accent-sao_paulo", {"city": "Sao Paulo"}),
+        ("convert-alias-12_pounds_kg", {"value": 12, "from_unit": "lbs", "to_unit": "kilograms"}),
+        ("convert-reorder-30_km_miles", {"value": 30, "from_unit": "miles", "to_unit": "km"}),
+        ("convert-number-1500_feet_meters", {"value": "1,500", "from_unit": "feet", "to_unit": "meters"}),
+        ("capital-indirect-sweden", {"country": "Malmö"}),
+    ]
+    for task_id, args in plausible_mistakes:
+        assert label_run(run_with((by[task_id]["tool"], args)), by[task_id])["label"] == "wrong_argument"
+
+
+def test_convert_units_schema_names_the_canonical_units():
+    desc = next(s for s in SCHEMAS if s["function"]["name"] == "convert_units")["function"]["description"]
+    units = {u for t in TASK_SETS["basic"] + TASK_SETS["basic2"] if t["tool"] == "convert_units"
+             for u in (t["arguments"]["from_unit"], t["arguments"]["to_unit"])}
+    assert all(u in desc for u in units)
 
 
 def test_resume_skips_finished_runs(tok, tmp_path):
@@ -82,6 +109,11 @@ def test_resume_refuses_a_different_dtype_or_model(tok, tmp_path):
     other.config._name_or_path = "someone/else"
     with pytest.raises(ValueError, match="use a new out dir"):
         collect(other, tok, tasks, tmp_path, max_new_tokens=1)
+    # a dir collected with another chat template (or before the hash was recorded) is refused too
+    setup = json.loads((tmp_path / "collect.json").read_text())
+    (tmp_path / "collect.json").write_text(json.dumps({k: v for k, v in setup.items() if k != "template_hash"}))
+    with pytest.raises(ValueError, match="chat template"):
+        collect(tiny_gemma(), tok, tasks, tmp_path, max_new_tokens=1)
 
 
 @pytest.mark.parametrize("bad", ["../escape", "a/b", "/abs", "Upper", "", ".hidden", "-dash", "sp ace"])

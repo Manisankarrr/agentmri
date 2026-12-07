@@ -8,16 +8,20 @@
 # A user turn is closed only when the next model turn opens, so appending a message never
 # rewrites earlier tokens (span_map needs that) and consecutive user-side messages
 # (system, user, tool results) share one turn, keeping Gemma's user/model alternation.
+# The example call names a tool that is never offered, so a copied example is a visible wrong_tool
+# (get_time), not a fake success; a placeholder (function_name(arg="value")) was copied by 100% of
+# 270M runs and all 13 1B wrong_tool runs. "Do not define functions" targets 1B writing `def` bodies.
 # shortcut: tool_call arguments must be a dict (HF convention), not an OpenAI JSON string.
 GEMMA3_TOOLS = """{{- bos_token -}}
 {%- set ns = namespace(open=false) -%}
 {%- macro tools_block() -%}
 {%- if tools -%}
 You can call these functions. To call one, reply with a Python call in a tool_code block, \
-for example:
+for example, with a function that is not in your list:
 ```tool_code
-function_name(arg="value")
+get_time(timezone="UTC")
 ```
+Call only the functions listed below, with keyword arguments. Do not define functions.
 The result comes back in a tool_output block.
 
 Functions:
