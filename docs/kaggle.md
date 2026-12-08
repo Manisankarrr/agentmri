@@ -48,30 +48,44 @@ every later command (1B in fp32 is about 4 GB and fits). 4B in fp32 doesn't fit 
 
 ## Cell 3: format check for 1B and 4B (do this before every recollection)
 ```bash
-!python scripts/format_rate.py unsloth/gemma-3-1b-it --tasks basic2 --n 30
-!python scripts/format_rate.py unsloth/gemma-3-4b-it --tasks basic2 --n 30
+!python scripts/format_rate.py unsloth/gemma-3-1b-it --tasks basic2 --n 100 | tail -25
+!python scripts/format_rate.py unsloth/gemma-3-1b-it --tasks basic --family capital --n 33 | tail -9
+!python scripts/format_rate.py unsloth/gemma-3-4b-it --tasks basic2 --n 100 | tail -25
+!python scripts/format_rate.py unsloth/gemma-3-4b-it --tasks basic --family capital --n 33 | tail -9
 ```
-Run this before spending a session on collection, and pick the model from it. Read these lines, not
-just `well-formed`:
-- `...naming a real tool`;
-- the `labels` line;
-- the per-task lines for convert.
+Run this before spending a session on collection, and pick the model from it. Each command prints
+a summary, then tables by family and by kind. `tail` keeps only those; drop it to see every task.
 
-You want correct and wrong_argument runs inside each family. A family that is never correct makes
-any probe read the family, not the decision.
+Pass condition, for a model to be worth collecting on:
+- `capital` has correct > 0 in the basic2 family table, and the basic capital check is mostly
+  correct (it is a regression check: the same questions were 99/99 correct in runs/1b);
+- `first call off-list` is near 0% (no copied example and no invented tool names);
+- `convert` and `weather` have not collapsed: each has correct runs, and not mostly no_call.
 
-Template history:
-- The old example `function_name(arg="value")` was copied by every 270M run and by all 13 1B
-  `wrong_tool` runs.
-- The current example calls `get_time`, a tool that is never offered, so a copy shows up as an
-  honest `wrong_tool`.
+You also want correct and wrong_argument runs inside each family. A family that is never correct
+makes any probe read the family, not the decision.
+
+Template history (1B):
+- `function_name(arg="value")` as the example was copied by every 270M run and by all 13 1B
+  `wrong_tool` runs in runs/1b.
+- `get_time(timezone="UTC")`, a tool never offered, was the first call of 138 of 300 runs in
+  runs/1b2. It leaked `timezone="UTC"` into 32 of 35 weather wrong_argument runs, and capital
+  fell to 0/99 correct.
+- The current template shows only a format sketch, `<tool_name>(<arg>=<value>)`, which is not a
+  callable line. On a Mac (1B, CPU fp32, basic2) it gave 0 off-list calls and correct runs in
+  every family (weather 31/33, convert 13/34, capital 23/33), and 33/33 on the basic capital
+  check. A T4 in fp16 will shift these a little.
 - The template also tells the model not to define functions; 1B wrote `def` bodies for every
   convert task.
 
 ## Cell 4: collect 100 tasks × 3 repeats on 1B, with capture
 ```bash
-!python scripts/collect.py unsloth/gemma-3-1b-it --tasks basic2 --n 100 --repeats 3 --out /kaggle/working/runs/1b
+!python scripts/collect.py unsloth/gemma-3-1b-it --tasks basic2 --n 100 --repeats 3 --out /kaggle/working/runs/1b3
 ```
+Use a new out dir for every template change: the template hash is now `bfd3db9fa76d7e6e`, so
+`collect` refuses runs/1b (old placeholder) and runs/1b2 (get_time). For 4B use `runs/4b`, and
+change the paths in Cells 5–7 to match.
+
 This makes 100 distinct tasks (33 weather, 34 conversion, 33 capital lookups), 300 runs in total.
 `basic2` is the harder set, where a right and a wrong argument are both plausible inside every
 family:
@@ -102,7 +116,7 @@ The script is resumable: run the same command again and it skips finished runs.
 ## Cell 5: probes on the collected runs
 ```bash
 %%bash
-OUT=/kaggle/working/runs/1b
+OUT=/kaggle/working/runs/1b3
 for T in correct wrong_argument; do
   if python scripts/probe.py $OUT --target $T; then
     cp $OUT/probe.json $OUT/probe_$T.json
@@ -119,7 +133,7 @@ probably reading task difficulty or format, not the decision.
 
 Zip now, before steering, so a failure in Cell 6 can't cost you the runs:
 ```bash
-!cd /kaggle/working && zip -qr runs_1b.zip runs && ls -lh runs_1b.zip
+!cd /kaggle/working && zip -qr runs_1b3.zip runs && ls -lh runs_1b3.zip
 ```
 
 ## Cell 6: steering branches (same session, same GPU)
@@ -133,7 +147,7 @@ from pathlib import Path
 from transformers import AutoModelForCausalLM, AutoTokenizer
 from agentmri import Trace, branch, load_activations, steering_vector
 
-name, out = "unsloth/gemma-3-1b-it", Path("/kaggle/working/runs/1b")
+name, out = "unsloth/gemma-3-1b-it", Path("/kaggle/working/runs/1b3")
 runs = {p.parent: json.loads(p.read_text()) for p in out.glob("*/label.json")}
 ok = [d for d, l in runs.items() if l["label"] == "correct" and not l["capture_error"]]
 bad = [d for d, l in runs.items() if l["label"] in ("wrong_argument", "wrong_tool") and not l["capture_error"]]
@@ -147,7 +161,7 @@ model = AutoModelForCausalLM.from_pretrained(name, dtype=dtype).to("cuda").eval(
 layer = load_activations(ok[0])[1]["layers_full"][0]
 v = steering_vector(ok, bad, layer)  # mean(correct) - mean(wrong) at the decision tokens
 
-branches = Path("/kaggle/working/runs/1b_branches")
+branches = Path("/kaggle/working/runs/1b3_branches")
 from agentmri.tasks import TASK_SETS, label_run
 tasks = {t["task_id"]: t for ts in TASK_SETS.values() for t in ts}
 moves = Counter()
@@ -173,7 +187,7 @@ anything until a probe beats the baselines with task-grouped splits.
 
 ## Cell 7: download
 ```bash
-!cd /kaggle/working && zip -qr runs_1b.zip runs && ls -lh runs_1b.zip
+!cd /kaggle/working && zip -qr runs_1b3.zip runs && ls -lh runs_1b3.zip
 ```
 This re-zips the runs with the branches. Measured: 1.1 GB for 300 runs plus branches.
 
@@ -187,7 +201,7 @@ next to its original, use `--diff`.
 ## Troubleshooting
 - **"ConcurrencyViolation ... Sequence number"**: a conflict while saving the notebook (for example,
   two tabs saving at once). It doesn't affect the run or its files. Reload the editor.
-- **Commands for your own machine:** a line like `ls ~/Downloads` or `unzip runs_1b.zip` that works
+- **Commands for your own machine:** a line like `ls ~/Downloads` or `unzip runs_1b3.zip` that works
   on the downloaded zip runs in a terminal on your Mac, not in a notebook cell.
 
 ## Expected disk use and time (estimates, not measured on a T4)
@@ -204,6 +218,6 @@ below are derived from these with this formula, not measured. In fp16 the shard 
 
 The time figures are a guess: HF `generate` at batch 1 on a T4 in fp16 runs at roughly 25–35
 tokens/s for 1B. With replies of 20–60 tokens and 2–3 steps, that's about 5–10 s per run, so 100
-runs take 10–20 minutes, and Cell 4's 300 runs take 25–50 minutes. Capture adds well under a second per run. 4B is about 2–3× slower, so
-format_rate with 20 tasks takes 5–10 minutes. Cell 6 runs 4 branches for each of 30 runs (20 wrong, 10 correct), which is
+runs take 10–20 minutes, and Cell 4's 300 runs take 25–50 minutes. Capture adds well under a second per run. 4B is about 2–3× slower.
+Cell 3 costs about 133 runs per model: roughly 10–25 minutes for 1B and 25–60 minutes for 4B. Cell 6 runs 4 branches for each of 30 runs (20 wrong, 10 correct), which is
 about the cost of 120 more runs.

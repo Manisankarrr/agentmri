@@ -50,12 +50,16 @@ def test_tools_without_system_open_the_first_user_turn(tok):
     assert out.endswith("\n\nweather in Chennai<end_of_turn>\n<start_of_turn>model\n")
 
 
-def test_example_call_names_a_tool_never_offered(tok):
-    from agentmri.tasks import TOOLS as TASK_TOOLS
+def test_format_sketch_is_not_a_callable_example(tok):
+    from agentmri import parse_tool_calls
+    from agentmri.tasks import SCHEMAS
 
-    out = render(tok, RUN[1:2], tools=TOOLS, chat_template=GEMMA3_TOOLS)
-    assert 'get_time(timezone="UTC")' in out and "get_time" not in TASK_TOOLS
-    assert "function_name" not in out and "get_weather(city" not in out
+    # 1B copied every callable example (function_name, get_time), names and arguments alike
+    out = render(tok, [{"role": "user", "content": "hi"}], tools=SCHEMAS, chat_template=GEMMA3_TOOLS)
+    assert "```tool_code\n<tool_name>(<arg>=<value>)\n```" in out
+    calls, errors = parse_tool_calls(out)
+    assert calls == [] and len(errors) == 1  # the sketch parses as nothing a run could copy
+    assert "get_time" not in out and "function_name" not in out and "timezone" not in out
 
 
 def test_late_system_message_is_refused(tok):

@@ -78,6 +78,8 @@ positions would no longer match.
     named by a city in them.
   - A basic2 task's `kind` is copied into `label.json`.
   - City and country names are expected exactly as the question spells them, accents included.
+    A `wrong_argument` that would match once accents are stripped (NFKD) gets `"accent_only": true`
+    in `label.json`, so you can count or exclude those runs without changing the label.
 
 ## Branching
 `branch(trace, model, tok, at_step, steer=(layer, vector, alpha))` re-generates from the 0-based
